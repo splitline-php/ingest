@@ -90,3 +90,26 @@ it('calculates heart rate coverage ratio across empty, partial, full, and filter
         ->and($partial->heartRateCoverageRatio(minBpm: 200))->toBe(0.0)
         ->and($full->heartRateCoverageRatio())->toBe(1.0);
 });
+
+it('serializes stream collections in toArray while excluding transient records and powerCurve', function (): void {
+    $stream = new ActivityStreamData(
+        records: [streamRecordWithHr(145, 0.0)],
+        powerCurve: [5 => 750.0, 60 => 410.0],
+    );
+
+    expect(array_keys($stream->toArray()))->toBe([
+        'series',
+        'polyline',
+        'laps',
+        'km_splits',
+        'run_walk_segments',
+        'jumps',
+        'workout_intervals',
+        'surface_segments',
+        'trail_sections',
+        'events',
+        'devices',
+        'weather_snapshots',
+        'sensor_analytics',
+    ])->and($stream->powerCurve)->toBe([5 => 750.0, 60 => 410.0]);
+});

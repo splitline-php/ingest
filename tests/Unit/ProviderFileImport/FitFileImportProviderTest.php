@@ -94,13 +94,13 @@ function fileImportBuildFullTrailRunFit(): string
     $fitStartTs = 1147292100;
     $messages = [];
 
-    // file_id (MSG 0): manufacturer=1 (Garmin), product=4257 (Forerunner 965)
+    // file_id (MSG 0): manufacturer=1 (Garmin), product=4315 (Forerunner 965)
     $messages[] = fileImportFitDefinition(0, 0, [
         [0, 1, 0x00],
         [1, 2, 0x84],
         [2, 2, 0x84],
     ]);
-    $messages[] = fileImportFitData(0, chr(4).pack('v', 1).pack('v', 4257));
+    $messages[] = fileImportFitData(0, chr(4).pack('v', 1).pack('v', 4315));
 
     // workout (MSG 26)
     $messages[] = fileImportFitDefinition(1, 26, [
@@ -164,7 +164,7 @@ function fileImportBuildFullTrailRunFit(): string
     ]);
     $messages[] = fileImportFitData(4, chr(17).pack('V', 3100000)); // 3100s run
     $messages[] = fileImportFitData(4, chr(18).pack('V', 420000));  // 420s walk
-    $messages[] = fileImportFitData(4, chr(28).pack('V', 80000));   // 80s idle
+    $messages[] = fileImportFitData(4, chr(22).pack('V', 80000));   // 80s idle (rwd_stand)
 
     // session (MSG 18) with standalone metadata + FIT-only summary metrics
     $messages[] = fileImportFitDefinition(5, 18, [
@@ -335,7 +335,7 @@ it('imports a raw .fit file with metadata, sport classification, timezone conver
         ->and($activity->avgVerticalRatio)->toBe(8.1)
         ->and($activity->avgGroundContactTime)->toBe(265.0)
         ->and($activity->avgGradeAdjustedSpeed)->toBe(4.12)
-        ->and($activity->thresholdPower)->toBe(360.0)
+        ->and($activity->ftp)->toBe(360.0)
         ->and($activity->powerZoneBounds)->toBe([240, 290, 330, 360, 420])
         ->and($activity->totalWork)->toBe(1188000.0)
         ->and($activity->avgLeftTorqueEffectiveness)->toBe(72.0)
@@ -352,10 +352,9 @@ it('imports a raw .fit file with metadata, sport classification, timezone conver
         ->and($activity->workoutFeel)->toBe(75)
         ->and($activity->workoutRpe)->toBe(60)
         ->and($activity->executionScore)->toBe(92)
-        ->and($activity->workoutMeta)->toMatchArray([
+        ->and($activity->workoutMeta)->toBe([
             'name' => 'Trail Tempo',
-            'target_label' => '155bpm',
-            'duration_seconds' => 3600.0,
+            'description' => '155bpm',
         ])
         ->and($activity->avgTemperature)->toBe(14.0)
         ->and($activity->minTemperature)->toBe(12.0)
@@ -392,7 +391,7 @@ it('computes fallback metrics from records when session message omits summary me
     $fitStartTs = 1147341600;
     $messages = [];
 
-    // file_id: manufacturer=32 (Wahoo Fitness)
+    // file_id: manufacturer=32 (Wahoo)
     $messages[] = fileImportFitDefinition(0, 0, [
         [0, 1, 0x00],
         [1, 2, 0x84],
@@ -510,7 +509,7 @@ it('computes fallback metrics from records when session message omits summary me
         ->and($activity->sportCategory)->toBe('biking')
         ->and($activity->sportDiscipline)->toBe('road')
         ->and($activity->isIndoor)->toBeFalse()
-        ->and($activity->deviceName)->toBe('Wahoo Fitness')
+        ->and($activity->deviceName)->toBe('Wahoo')
         ->and($activity->startedAtLocal->timezoneName)->toBe('UTC')
         ->and($activity->distanceMeters)->toBe(2500.0)
         ->and($activity->durationSeconds)->toBe(300.0)
@@ -572,4 +571,68 @@ it('throws ParseException for corrupt .fit files and ZIP archives without a .fit
 
     expect(fn () => $provider->importBytes($zipWithoutFit, 'empty.zip'))
         ->toThrow(ParseException::class, 'No .fit file found');
+});
+
+it('maps extended cycling and MTB session summary fields and 1Hz power curve on standalone FIT import', function () {
+    $fitStartTs = 1158689840;
+    $messages = [];
+
+    $messages[] = fileImportFitDefinition(0, 18, [
+        [2, 4, 0x86],   // start_time
+        [5, 1, 0x00],   // sport = 2 (cycling)
+        [6, 1, 0x00],   // sub_sport = 8 (mtb)
+        [34, 2, 0x84],  // normalized_power
+        [35, 2, 0x84],  // tss (/10)
+        [36, 2, 0x84],  // intensity_factor (/1000)
+        [37, 2, 0x84],  // left_balance uint16 (0x8000 | 5147 -> 48.53% left)
+        [45, 2, 0x84],  // threshold_power
+        [181, 4, 0x88], // grit
+        [183, 2, 0x84], // jump_count
+        [187, 4, 0x88], // avg_flow
+        [219, 1, 0x02], // unpaved_pct
+    ]);
+    $messages[] = fileImportFitData(
+        0,
+        pack('V', $fitStartTs)
+        .chr(2)
+        .chr(8)
+        .pack('v', 215)
+        .pack('v', 1425)
+        .pack('v', 811)
+        .pack('v', 0x8000 | 5147)
+        .pack('v', 265)
+        .pack('g', 54.25)
+        .pack('v', 12)
+        .pack('g', 3.18)
+        .chr(68),
+    );
+
+    $messages[] = fileImportFitDefinition(1, 20, [
+        [253, 4, 0x86],
+        [7, 2, 0x84],
+    ]);
+
+    for ($sec = 0; $sec < 15; $sec++) {
+        $messages[] = fileImportFitData(1, pack('V', $fitStartTs + $sec).pack('v', $sec < 5 ? 500 : 250));
+    }
+
+    $bundle = (new FitFileImportProvider)->importBytes(fileImportBuildFitBinary($messages), 'trail_power.fit');
+    $activity = $bundle->activity;
+
+    expect($activity->normalizedPower)->toBe(215.0)
+        ->and($activity->tss)->toBe(142.5)
+        ->and($activity->intensityFactor)->toBe(0.811)
+        ->and($activity->leftBalance)->toBe(48.53)
+        ->and($activity->thresholdPower)->toBe(265.0)
+        ->and($activity->grit)->toBe(54.25)
+        ->and($activity->avgFlow)->toBe(3.18)
+        ->and($activity->jumpCount)->toBe(12)
+        ->and($activity->unpavedPct)->toBe(68.0)
+        ->and($activity->powerCurve)->toBe([
+            1 => 500.0,
+            2 => 500.0,
+            5 => 500.0,
+            10 => 375.0,
+            15 => 333.3,
+        ]);
 });

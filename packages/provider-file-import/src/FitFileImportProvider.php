@@ -12,6 +12,7 @@ use Splitline\Core\Data\ActivityStreamData;
 use Splitline\Core\Data\ImportedActivityBundle;
 use Splitline\Core\Data\NormalizedActivity;
 use Splitline\Core\Data\ProviderCapabilities;
+use Splitline\Core\Support\FitHardwareCatalog;
 use Splitline\Core\Support\PayloadCoercer;
 use Splitline\Parsers\Exceptions\ParseException;
 use Splitline\Parsers\Fit\FitParser;
@@ -24,58 +25,6 @@ use Throwable;
  */
 class FitFileImportProvider implements FileImportProvider
 {
-    /**
-     * Common FIT SDK manufacturer IDs.
-     *
-     * @var array<int, string>
-     */
-    private const array MANUFACTURER_NAMES = [
-        1 => 'Garmin',
-        15 => 'Dynastream',
-        23 => 'Suunto',
-        32 => 'Wahoo Fitness',
-        38 => 'Magellan',
-        40 => 'Bryton',
-        76 => 'Mio',
-        89 => 'Tacx',
-        100 => 'Concept2',
-        123 => 'Polar',
-        255 => 'Development',
-        260 => 'Zwift',
-        263 => 'Favero',
-        267 => 'Bryton',
-        281 => 'TrainerRoad',
-        289 => 'Hammerhead',
-        294 => 'Coros',
-        317 => 'Rouvy',
-    ];
-
-    /**
-     * Well-known Garmin FIT SDK product IDs.
-     *
-     * @var array<int, string>
-     */
-    private const array GARMIN_PRODUCT_NAMES = [
-        3121 => 'Edge 530',
-        3122 => 'Edge 830',
-        3570 => 'Edge 1030 Plus',
-        3843 => 'Edge 1040',
-        3905 => 'Fenix 7S',
-        3906 => 'Fenix 7',
-        3907 => 'Fenix 7X',
-        3943 => 'Epix Gen 2',
-        3990 => 'Forerunner 255 Music',
-        3992 => 'Forerunner 255',
-        4024 => 'Forerunner 955',
-        4061 => 'Edge 540',
-        4062 => 'Edge 840',
-        4257 => 'Forerunner 965',
-        4258 => 'Forerunner 265',
-        4315 => 'Forerunner 165',
-        4440 => 'Edge 1050',
-        4532 => 'Fenix 8',
-    ];
-
     public function __construct(
         private readonly FitParser $parser = new FitParser,
         private readonly ActivityClassifier $classifier = new ActivityClassifier,
@@ -176,6 +125,8 @@ class FitFileImportProvider implements FileImportProvider
         $jumpCount = PayloadCoercer::asInt($summary['jump_count'] ?? null)
             ?? ($stream->jumps !== [] ? count($stream->jumps) : null);
 
+        $powerCurve = $this->extractPowerCurve($stream->powerCurve);
+
         $providerMetadata = [
             'filename' => $filename,
             'format' => $format,
@@ -235,6 +186,7 @@ class FitFileImportProvider implements FileImportProvider
             avgPower: PayloadCoercer::asFloat($meta['avg_power'] ?? null) ?? $recordStats['avg_power'],
             maxPower: PayloadCoercer::asFloat($meta['max_power'] ?? null) ?? $recordStats['max_power'],
             normalizedPower: PayloadCoercer::asFloat($summary['normalized_power'] ?? null),
+            ftp: PayloadCoercer::asFloat($summary['ftp'] ?? null),
             thresholdPower: PayloadCoercer::asFloat($summary['threshold_power'] ?? null),
             tss: PayloadCoercer::asFloat($summary['tss'] ?? null),
             intensityFactor: PayloadCoercer::asFloat($summary['intensity_factor'] ?? null),
@@ -250,11 +202,13 @@ class FitFileImportProvider implements FileImportProvider
             avgRightPedalSmoothness: PayloadCoercer::asFloat($summary['avg_right_pedal_smoothness'] ?? null)
                 ?? $recordStats['avg_right_pedal_smoothness'],
             powerZoneBounds: $this->extractIntList($summary['power_zone_bounds'] ?? null),
+            powerCurve: $powerCurve,
             windEnabled: $this->extractBool($summary['wind_enabled'] ?? null),
             grit: PayloadCoercer::asFloat($summary['grit'] ?? null),
             avgFlow: PayloadCoercer::asFloat($summary['avg_flow'] ?? null)
                 ?? $recordStats['avg_flow'],
             jumpCount: $jumpCount,
+            unpavedPct: PayloadCoercer::asFloat($summary['unpaved_pct'] ?? null),
             workoutFeel: PayloadCoercer::asInt($summary['workout_feel'] ?? null),
             workoutRpe: PayloadCoercer::asInt($summary['workout_rpe'] ?? null),
             executionScore: PayloadCoercer::asInt($summary['execution_score'] ?? null),
@@ -356,14 +310,16 @@ class FitFileImportProvider implements FileImportProvider
 
     private function resolveDeviceName(?int $manufacturerId, ?int $productId): ?string
     {
-        if ($manufacturerId === null || ! isset(self::MANUFACTURER_NAMES[$manufacturerId])) {
+        $manufacturer = FitHardwareCatalog::manufacturerName($manufacturerId);
+
+        if ($manufacturer === null) {
             return null;
         }
 
-        $manufacturer = self::MANUFACTURER_NAMES[$manufacturerId];
+        $product = FitHardwareCatalog::productName($manufacturerId, $productId);
 
-        if ($manufacturerId === 1 && $productId !== null && isset(self::GARMIN_PRODUCT_NAMES[$productId])) {
-            return "{$manufacturer} ".self::GARMIN_PRODUCT_NAMES[$productId];
+        if ($product !== null) {
+            return "{$manufacturer} {$product}";
         }
 
         return $manufacturer;
@@ -680,5 +636,28 @@ class FitFileImportProvider implements FileImportProvider
     private function extractBool(mixed $value): ?bool
     {
         return is_bool($value) ? $value : null;
+    }
+
+    /**
+     * @return array<int, float>|null
+     */
+    private function extractPowerCurve(mixed $value): ?array
+    {
+        if (! is_array($value) || $value === []) {
+            return null;
+        }
+
+        $curve = [];
+
+        foreach ($value as $duration => $watts) {
+            $seconds = PayloadCoercer::asInt($duration);
+            $power = PayloadCoercer::asFloat($watts);
+
+            if ($seconds !== null && $seconds > 0 && $power !== null && $power > 0.0) {
+                $curve[$seconds] = round($power, 1);
+            }
+        }
+
+        return $curve !== [] ? $curve : null;
     }
 }

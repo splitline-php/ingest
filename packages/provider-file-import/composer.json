@@ -12,8 +12,8 @@
     "require": {
         "php": "^8.5",
         "nesbot/carbon": "^3.0",
-        "splitline/core": "^0.1",
-        "splitline/parsers": "^0.1"
+        "splitline/core": "^0.2",
+        "splitline/parsers": "^0.2"
     },
     "autoload": {
         "psr-4": {
@@ -22,7 +22,7 @@
     },
     "extra": {
         "branch-alias": {
-            "dev-main": "0.1-dev"
+            "dev-main": "0.2-dev"
         }
     },
     "minimum-stability": "stable",
